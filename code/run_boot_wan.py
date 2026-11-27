@@ -177,12 +177,12 @@ def collect(a):
     os.makedirs(os.path.join(OUT, "raw"), exist_ok=True)
     run([s["scp"]] + OPTS + ["%s:%s/out_*.txt" % (s["host_a"], rem),
                              os.path.join(OUT, "raw")], 600)
-    for host, log in ((s["host_a"], "honest.log"), (s["host_b"], "honest.log"),
-                      (s["host_b"], "adversary.log")):
-        out = ssh(s, host, "tail -3 ~/%s/%s" % (rem, log))
-        open(os.path.join(OUT, "%s_%s" % (host.split(".")[0], log)), "w").write(out)
     for host in (s["host_a"], s["host_b"]):
-        ssh(s, host, "pkill -u $(id -u) -f '%s/boot_probe' >/dev/null 2>&1; true" % rem)
+        ssh(s, host, "pkill -u $(id -u) -x boot_probe >/dev/null 2>&1; true")
+    classify(s)
+
+
+def classify(s):
     honest = set(s["honest_sockets"])
     adversarial = set(s["adversary_sockets"])
     rows = []
@@ -218,7 +218,7 @@ def collect(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("step", choices=("prepare", "start", "collect"))
+    ap.add_argument("step", choices=("prepare", "start", "collect", "classify"))
     ap.add_argument("--host-a")
     ap.add_argument("--host-b")
     ap.add_argument("--bin-linux")
@@ -232,6 +232,8 @@ def main():
     ap.add_argument("--warmup", type=int, default=120)
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
+    if a.step == "classify":
+        return classify(json.load(open(STATE)))
     {"prepare": prepare, "start": start, "collect": collect}[a.step](a)
 
 
