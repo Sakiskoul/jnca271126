@@ -1,0 +1,6 @@
+liboqs-python==0.14.1
+pycryptodome==3.23.0
+cryptography==46.0.3
+numpy==1.26.4
+scipy==1.13.1
+matplotlib==3.9.4

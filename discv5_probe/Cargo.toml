@@ -1,0 +1,24 @@
+[package]
+name = "discv5_probe"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "encode_probe"
+path = "src/encode_probe.rs"
+
+[[bin]]
+name = "recon_probe"
+path = "src/recon_probe.rs"
+
+[dependencies]
+discv5 = "0.9"
+enr = { version = "0.12", features = ["k256"] }
+tokio = { version = "1", features = ["full"] }
+k256 = "0.13"
+rand = "0.8"
+hex = "0.4"
+
+[[bin]]
+name = "boot_probe"
+path = "src/boot_probe.rs"

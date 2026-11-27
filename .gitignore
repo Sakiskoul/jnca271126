@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+results/*
+!results/.gitkeep
+discv5_probe/target/
+sqisign_shim/*.dll
