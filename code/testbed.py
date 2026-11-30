@@ -15,6 +15,26 @@ import hermes_net as net
 import rlp_codec as rlp
 from hermes_session import Responder
 from hermes_state import REVISED, Announcement, BucketTable, Entry, PromotionMachine
+
+STREAMS = ("path", "bg", "chk")
+OUTCOMES = ("ok", "refused", "timeout", "unreachable")
+INSTALLS = ("inserted", "updated", "replacement", "refused_prefix", "stale")
+INSTALL_STATS = dict(inserted="table_inserted", updated="table_updated",
+                     replacement="table_replacement",
+                     refused_prefix="table_refused_prefix", stale="table_stale")
+INSTALL_RESULT = {"inserted": "inserted", "inserted-evicting": "inserted",
+                  "updated": "updated", "replacement": "replacement",
+                  "refused-prefix": "refused_prefix", "stale": "stale"}
+
+
+def outcome_of(detail):
+    if detail in ("verified", "live"):
+        return "ok"
+    if detail == "timeout":
+        return "timeout"
+    if detail.startswith("transport") or detail.startswith("dropped"):
+        return "unreachable"
+    return "refused"
 from nodes_message import body as nodes_body
 
 RESULTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "results")
@@ -32,17 +52,13 @@ BASELINE_CFG = dict(REVISED, cand_slots=None, quota_per_source=10 ** 9,
                     reserve_frac=0.0, schedule="fifo")
 
 
-def _live_bytes():
-    r = Responder("ML-DSA-44", endpoint=endpoint_str(65535, 65535), seq=1)
-    b = net.liveness_bytes_folded(r)
-    return b["total"], b["request"] + 5
-
-
 def endpoint_str(udp, tcp):
     return "%s:%d:%d" % (LOOP, udp, tcp)
 
 
-LIVE_BYTES, LIVE_REQUEST_BYTES = _live_bytes()
+def set_host(host):
+    global LOOP
+    LOOP = host
 
 
 SIO_UDP_CONNRESET = 0x9800000C
@@ -70,6 +86,7 @@ def parse_endpoint(ep):
     ip, udp, tcp = ep.rsplit(":", 2)
     return ip, int(udp), int(tcp)
 
+
 def record_bytes(node_id, endpoint, seq):
     ip, udp, tcp = parse_endpoint(endpoint)
     pairs = enr.base_pairs(ip, udp, tcp, b"hpq")
@@ -88,7 +105,6 @@ def parse_record(blob):
 def decode_nodes(data):
     items = rlp.decode(data[1:])
     return [rlp.encode(x) for x in items[2]]
-
 
 class Proto(asyncio.DatagramProtocol):
     def __init__(self, node):
@@ -125,6 +141,13 @@ class TNode:
         self.promote_fail = 0
         self.checks_ok = 0
         self.checks_fail = 0
+
+        self.work = {st_: dict({o: 0 for o in OUTCOMES}, attempts=0, bytes=0)
+                     for st_ in STREAMS}
+        self.work["chk"]["superseded"] = 0
+        self.installs = {st_: {i: 0 for i in INSTALLS} for st_ in ("path", "bg")}
+        self.queries = 0
+        self.unanswered = 0
         self.servers = []
         self.records_received = 0
         self.seen_ids = set()
@@ -149,6 +172,7 @@ class TNode:
 
     def announce(self):
         return (self.key, self.responder.endpoint, self.responder.seq)
+
 
     def on_datagram(self, data, addr):
         if data[0] == FINDNODE:
@@ -181,6 +205,7 @@ class TNode:
             if fut is not None and not fut.done():
                 self.bytes_udp += len(data) + PACKET_FRAMING
                 fut.set_result([rlp.encode(x) for x in items[2]])
+
     async def query(self, endpoint, target):
         _, udp, _ = parse_endpoint(endpoint)
         self.reqid += 1
@@ -189,26 +214,35 @@ class TNode:
         self.pending[reqid] = fut
         msg = bytes([FINDNODE]) + reqid + target.to_bytes(32, "big") +             record_bytes(self.key, self.responder.endpoint, self.responder.seq)
         self.bytes_udp += len(msg) + PACKET_FRAMING
+        self.queries += 1
         self.transport.sendto(msg, (LOOP, udp))
         try:
             blobs = await asyncio.wait_for(fut, 0.7)
         except asyncio.TimeoutError:
+            self.unanswered += 1
             return None
         finally:
             self.pending.pop(reqid, None)
         self.records_received += len(blobs)
         return [parse_record(b) for b in blobs]
 
-    async def exchange(self, cand):
-        return await self.exchange_stmt(cand.node_id, cand.endpoint, cand.seq)
 
-    async def exchange_stmt(self, node_id, endpoint, seq):
+    async def exchange(self, cand):
+        return await self.exchange_stmt(cand.node_id, cand.endpoint, cand.seq, "bg")
+
+    async def exchange_stmt(self, node_id, endpoint, seq, stream="path"):
         ip, udp, tcp = parse_endpoint(endpoint)
+        meter = {}
         ok, _, detail = await net.promote_folded(self.responder.node_id,
                                                  node_id.to_bytes(32, "big"),
                                                  endpoint, seq, ip, tcp,
-                                                 timeout=TIMEOUT)
-        self.bytes_tcp += 6184 if ok else 1337
+                                                 timeout=TIMEOUT, meter=meter)
+        nbytes = meter.get("sent", 0) + meter.get("recv", 0)
+        self.bytes_tcp += nbytes
+        w = self.work[stream]
+        w["attempts"] += 1
+        w["bytes"] += nbytes
+        w[outcome_of(detail)] += 1
         if ok:
             self.promote_ok += 1
             self.auth_ids.add(node_id)
@@ -219,38 +253,50 @@ class TNode:
 
     async def check(self, snap):
         ip, udp, tcp = parse_endpoint(snap.endpoint)
+        meter = {}
         live, _, detail = await net.check_liveness_folded(
             self.responder.node_id, snap.node_id.to_bytes(32, "big"),
-            snap.endpoint, ip, tcp, timeout=TIMEOUT)
+            snap.endpoint, ip, tcp, timeout=TIMEOUT, meter=meter)
+        nbytes = meter.get("sent", 0) + meter.get("recv", 0)
+        self.bytes_tcp += nbytes
+        w = self.work["chk"]
+        w["attempts"] += 1
+        w["bytes"] += nbytes
+        w[outcome_of(detail)] += 1
         if live is None:
             self.checks_fail += 1
-            self.bytes_tcp += LIVE_REQUEST_BYTES
             FAIL_DETAIL["check " + detail] = FAIL_DETAIL.get("check " + detail, 0) + 1
             return None
         self.checks_ok += 1
-        self.bytes_tcp += LIVE_BYTES
         nid, ep, seq = live
         return Announcement(int.from_bytes(nid, "big"), ep, seq)
 
+    def _install_counts(self):
+        st_ = self.machine.stats
+        return {k: getattr(st_, v) for k, v in INSTALL_STATS.items()}
     async def period(self):
         m = self.machine
         m.begin_period()
         chosen = []
         if self.maint:
-            chosen = [(i, Entry(m.entries[i].node_id, m.entries[i].endpoint,
-                                m.entries[i].seq))
+            chosen = [(i, BucketTable.snapshot(m.entries[i]))
                       for i in m.table.next_checks(m, self.maint) if i in m.entries]
         checks = [asyncio.ensure_future(self.check(s)) for _, s in chosen]
         picker = m.make_picker()
+        before = self._install_counts()
         for _ in range(m.max_rounds(self.width)):
             batch = m.form_round(picker, self.width)
             if not batch:
                 break
             results = await asyncio.gather(*[self.exchange(c) for c in batch])
             m.finish_round(batch, results)
+        after = self._install_counts()
+        for k in INSTALLS:
+            self.installs["bg"][k] += after[k] - before[k]
         answers = await asyncio.gather(*checks)
         for (i, snap), a in zip(chosen, answers):
-            m.table.on_check(m, i, a, checked_endpoint=snap.endpoint)
+            if m.table.on_check(m, i, a, snapshot=snap) == "superseded":
+                self.work["chk"]["superseded"] += 1
         m.expire()
 
     def admit(self, hint, source):
@@ -268,6 +314,8 @@ class TNode:
     async def lookup(self, target, network_keys):
         m = self.machine
         start = time.perf_counter()
+        q0, u0, b0 = self.queries, self.unanswered, (self.bytes_udp, self.bytes_tcp)
+        path0 = dict(self.work["path"])
         auth = {e.node_id: (e.endpoint, e.seq) for e in m.entries.values()}
         initial = set(auth)
         hints = {}
@@ -295,7 +343,8 @@ class TNode:
                     for i, ok in zip(need, oks):
                         if ok:
                             auth[i] = pool[i]
-                            m.install_verified(i, *pool[i])
+                            outcome = m.install_verified(i, *pool[i])
+                            self.installs["path"][INSTALL_RESULT[outcome]] += 1
                         else:
                             failed.add((i,) + pool[i])
                     continue
@@ -322,10 +371,15 @@ class TNode:
         truth = sorted((x for x in network_keys if x != self.key),
                        key=lambda x: x ^ target)[:K]
         reused = len(asked & initial)
+        path = self.work["path"]
         return dict(rounds=rounds, asked=len(asked), on_path_promotions=on_path,
                     overlap=len(set(result) & set(truth)) / K,
                     closest_found=int(truth[0] in result),
-                    reused=reused, lookup_ms=(time.perf_counter() - start) * 1000.0)
+                    reused=reused, lookup_ms=(time.perf_counter() - start) * 1000.0,
+                    completed=1, answered=len(answered),
+                    queries=self.queries - q0, unanswered=self.unanswered - u0,
+                    udp=self.bytes_udp - b0[0], tcp=self.bytes_tcp - b0[1],
+                    **{"path_" + o: path[o] - path0[o] for o in OUTCOMES})
 
 
 async def bounded(coros, width):
@@ -365,6 +419,7 @@ async def run(mode, scenario, n, beta, lookups, seed, out_rows):
         attacker.append(srv)
     t0 = time.perf_counter()
     for step in range(lookups):
+        lk_start = time.perf_counter() - t0
         if scenario == "rehome" and step == lookups // 3:
             for x in nodes[4:12]:
                 await x.rehome(loop)
@@ -373,6 +428,7 @@ async def run(mode, scenario, n, beta, lookups, seed, out_rows):
                 for q in range(16):
                     j.admit((rng.getrandbits(256), endpoint_str(1, port), 1), "adv-%d" % s)
         res = await j.lookup(rng.getrandbits(256), keys)
+        table_after_lookup = len(j.machine.entries)
 
 
         others = rng.sample(nodes[1:], 8)
@@ -386,22 +442,36 @@ async def run(mode, scenario, n, beta, lookups, seed, out_rows):
             moved = {x.key: x.responder.endpoint for x in nodes[4:12]}
             stale = sum(1 for k2, ep in moved.items()
                         if k2 in j.machine.entries and j.machine.entries[k2].endpoint != ep)
-        out_rows.append(dict(mode=mode, scenario=scenario, seed=seed, step=step,
-                             elapsed_s=round(time.perf_counter() - t0, 3),
-                             table=len(j.machine.entries), rounds=res["rounds"],
-                             asked=res["asked"], overlap=round(res["overlap"], 4),
-                             closest_found=res["closest_found"],
-                             on_path_promotions=res["on_path_promotions"],
-                             reused=res["reused"], lookup_ms=round(res["lookup_ms"], 1),
-                             seen_ids=len(j.seen_ids), auth_ids=len(j.auth_ids),
-                             records_received=j.records_received,
-                             udp_bytes=j.bytes_udp, tcp_bytes=j.bytes_tcp,
-                             promotions_ok=j.promote_ok, promotions_failed=j.promote_fail,
-                             candidates=j.machine.total_cands(), stale_moved=stale,
-                             checks_ok=j.checks_ok, checks_failed=j.checks_fail,
-                             evicted=j.machine.stats.evicted_after_liveness,
-                             refused_not_newer=j.machine.stats.table_stale,
-                             max_rounds=j.machine.stats.max_rounds_in_period))
+        row = dict(mode=mode, scenario=scenario, seed=seed, step=step,
+                   elapsed_s=round(time.perf_counter() - t0, 3),
+                   lk_start_s=round(lk_start, 3), lk_completed=res["completed"],
+                   lk_answered=res["answered"], lk_queries=res["queries"],
+                   lk_unanswered=res["unanswered"], lk_udp_bytes=res["udp"],
+                   lk_tcp_bytes=res["tcp"],
+                   **{"lk_path_" + o: res["path_" + o] for o in OUTCOMES},
+                   table_after_lookup=table_after_lookup,
+                   table=len(j.machine.entries), rounds=res["rounds"],
+                   asked=res["asked"], overlap=round(res["overlap"], 4),
+                   closest_found=res["closest_found"],
+                   on_path_promotions=res["on_path_promotions"],
+                   reused=res["reused"], lookup_ms=round(res["lookup_ms"], 1),
+                   seen_ids=len(j.seen_ids), auth_ids=len(j.auth_ids),
+                   records_received=j.records_received,
+                   udp_bytes=j.bytes_udp, tcp_bytes=j.bytes_tcp,
+                   promotions_ok=j.promote_ok, promotions_failed=j.promote_fail,
+                   candidates=j.machine.total_cands(), stale_moved=stale,
+                   checks_ok=j.checks_ok, checks_failed=j.checks_fail,
+                   evicted=j.machine.stats.evicted_after_liveness,
+                   replacements_installed=j.machine.stats.replacements_installed,
+                   refused_not_newer=j.machine.stats.table_stale,
+                   max_rounds=j.machine.stats.max_rounds_in_period)
+        for st_ in STREAMS:
+            for k, v in j.work[st_].items():
+                row["%s_%s" % (st_, k)] = v
+        for st_ in ("path", "bg"):
+            for k, v in j.installs[st_].items():
+                row["inst_%s_%s" % (st_, k)] = v
+        out_rows.append(row)
     for x in nodes + [j]:
         for s in x.servers:
             s.close()
@@ -409,6 +479,78 @@ async def run(mode, scenario, n, beta, lookups, seed, out_rows):
     for s in attacker:
         s.close()
     await asyncio.sleep(0.2)
+
+
+def pctl(values, q):
+    v = sorted(values)
+    return v[max(0, -(-int(round(q * 100)) * len(v) // 100) - 1)]
+
+
+SEED_KEYS = None
+
+def per_seed(rows, lookups):
+    out = []
+    groups = {}
+    for r in rows:
+        groups.setdefault((r["mode"], r["scenario"], r["seed"]), []).append(r)
+    for (mode, scenario, seed), rs in groups.items():
+        rs = sorted(rs, key=lambda r: int(r["step"]))
+        last = rs[-1]
+        f = lambda rr, k: [float(r[k]) for r in rr]
+        first8 = [r for r in rs if int(r["step"]) < 8]
+        later = [r for r in rs if int(r["step"]) >= 8]
+        d = dict(mode=mode, scenario=scenario, seed=seed,
+                 scheduled=lookups, recorded=len(rs),
+                 completed=int(sum(f(rs, "lk_completed"))))
+        d["unfinished"] = lookups - d["completed"]
+        d.update(dur_median_ms=round(st.median(f(rs, "lookup_ms")), 1),
+                 dur_p95_ms=round(pctl(f(rs, "lookup_ms"), 0.95), 1),
+                 dur_max_ms=round(max(f(rs, "lookup_ms")), 1),
+                 dur_median_first8_ms=round(st.median(f(first8, "lookup_ms")), 1),
+                 dur_median_later_ms=round(st.median(f(later, "lookup_ms")), 1),
+                 dur_p95_later_ms=round(pctl(f(later, "lookup_ms"), 0.95), 1),
+                 overlap_first8=round(st.mean(f(first8, "overlap")), 4),
+                 overlap_later=round(st.mean(f(later, "overlap")), 4),
+                 overlap_final=float(last["overlap"]),
+                 overlap_min=min(f(rs, "overlap")),
+                 queries=int(sum(f(rs, "lk_queries"))),
+                 unanswered=int(sum(f(rs, "lk_unanswered"))),
+                 asked=int(sum(f(rs, "asked"))),
+                 path_per_asked=round(sum(f(rs, "lk_path_ok") + f(rs, "lk_path_refused")
+                                          + f(rs, "lk_path_timeout")
+                                          + f(rs, "lk_path_unreachable"))
+                                      / max(1.0, sum(f(rs, "asked"))), 3),
+                 path_max_lookup=int(max(f(rs, "on_path_promotions"))),
+                 table_final=int(last["table"]),
+                 table_after_first=int(rs[0]["table_after_lookup"]))
+        for k in last:
+            if k.split("_")[0] in STREAMS or k.startswith("inst_") or k in (
+                    "udp_bytes", "tcp_bytes", "promotions_ok", "promotions_failed",
+                    "checks_ok", "checks_failed", "evicted", "replacements_installed",
+                    "refused_not_newer", "max_rounds", "seen_ids", "auth_ids",
+                    "records_received", "stale_moved"):
+                d[k] = last[k]
+        out.append(d)
+    return out
+
+
+def summarize_seeds(seed_rows):
+    out = []
+    groups = {}
+    for r in seed_rows:
+        groups.setdefault((r["mode"], r["scenario"]), []).append(r)
+    for (mode, scenario), rs in groups.items():
+        d = dict(mode=mode, scenario=scenario, runs=len(rs))
+        for k in rs[0]:
+            if k in ("mode", "scenario", "seed"):
+                continue
+            vals = [float(r[k]) for r in rs]
+            d[k] = round(st.mean(vals), 3)
+            d[k + "_min"] = min(vals)
+            d[k + "_max"] = max(vals)
+        out.append(d)
+    return out
+
 
 def summarize(rows, lookups):
     summary = []
@@ -467,17 +609,26 @@ def main():
                     help="write testbed_<tag>.csv only, for runs split over processes")
     ap.add_argument("--merge", default="",
                     help="comma-separated tags to merge into testbed.csv and the summary")
+    ap.add_argument("--host", default=LOOP,
+                    help="loopback address of every node of this process. Processes "
+                         "that run at the same time need distinct addresses, or a port "
+                         "released by one network can be bound by a node of another, "
+                         "and a stale endpoint of one network then reaches the other")
     a = ap.parse_args()
+    set_host(a.host)
     if a.merge:
         rows = []
         for tag in a.merge.split(","):
             with open(os.path.join(RESULTS, "testbed_%s.csv" % tag)) as f:
                 rows.extend(csv.DictReader(f))
         write_csv("testbed.csv", rows)
-        summary = summarize(rows, a.lookups)
+        seeds = per_seed(rows, a.lookups)
+        write_csv("testbed_seeds.csv", seeds)
+        summary = summarize_seeds(seeds)
         write_csv("testbed_summary.csv", summary)
-        for s in summary:
-            print(s)
+        for s in seeds:
+            print(s["mode"], s["scenario"], s["seed"], s["completed"], s["dur_median_ms"],
+                  s["dur_p95_ms"], s["overlap_later"], s["table_final"])
         return
     rows = []
     for scenario in a.scenarios.split(","):
@@ -493,10 +644,9 @@ def main():
         write_csv("testbed_%s.csv" % a.tag, rows)
         return
     write_csv("testbed.csv", rows)
-    summary = summarize(rows, a.lookups)
-    write_csv("testbed_summary.csv", summary)
-    for s in summary:
-        print(s)
+    seeds = per_seed(rows, a.lookups)
+    write_csv("testbed_seeds.csv", seeds)
+    write_csv("testbed_summary.csv", summarize_seeds(seeds))
 
 
 if __name__ == "__main__":

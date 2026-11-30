@@ -22,6 +22,7 @@ class Entry:
     last_live: int = 0
     fails: int = 0
     last_checked: int = 0
+    gen: int = 0
 
 
 @dataclass(frozen=True)
@@ -112,9 +113,9 @@ class Responder:
             return None
         return (self.alg, "pk:%d" % a.node_id, "live:%d" % a.seq, a)
 
+
 def log_distance(a: int, b: int) -> int:
     return (a ^ b).bit_length()
-
 
 class BucketTable:
     def __init__(self, self_id: int, k: int = 16, id_bits: int = 256,
@@ -129,7 +130,11 @@ class BucketTable:
         if check_policy not in CHECK_POLICIES:
             raise ValueError("unknown check policy %r" % check_policy)
         self.check_policy = check_policy
+
+
         self.stamp = 0
+
+        self.generation = 0
         self.self_id = self_id
         self.k = k
         self.id_bits = id_bits
@@ -141,6 +146,7 @@ class BucketTable:
         self.table_prefix_limit = table_prefix_limit
         self.prefix_of = prefix_of or (lambda endpoint: endpoint)
         self.policy = policy
+
         self.members: Dict[int, List[int]] = {}
 
         self.repl: Dict[int, List[Entry]] = {}
@@ -188,6 +194,13 @@ class BucketTable:
         self.stamp += 1
         return self.stamp
 
+    def _next_gen(self) -> int:
+        self.generation += 1
+        return self.generation
+
+    @staticmethod
+    def snapshot(entry: Entry) -> Entry:
+        return Entry(entry.node_id, entry.endpoint, entry.seq, gen=entry.gen)
 
     def install(self, machine: "PromotionMachine", entry: Entry) -> str:
         entries = machine.entries
@@ -208,6 +221,7 @@ class BucketTable:
             current.endpoint, current.seq = entry.endpoint, entry.seq
             current.last_live, current.fails = machine.clock, 0
             current.last_checked = self._stamp()
+            current.gen = self._next_gen()
             self._touch(b, entry.node_id)
             machine.stats.table_updated += 1
             return "updated"
@@ -220,6 +234,7 @@ class BucketTable:
         if len(members) < self.k:
             entry.last_live, entry.fails = machine.clock, 0
             entry.last_checked = self._stamp()
+            entry.gen = self._next_gen()
             entries[entry.node_id] = entry
             members.append(entry.node_id)
             self._drop_waiting(b, entry.node_id)
@@ -231,6 +246,7 @@ class BucketTable:
             machine.stats.table_lru_evicted += 1
             entry.last_live, entry.fails = machine.clock, 0
             entry.last_checked = self._stamp()
+            entry.gen = self._next_gen()
             entries[entry.node_id] = entry
             members.append(entry.node_id)
             self._drop_waiting(b, entry.node_id)
@@ -263,7 +279,6 @@ class BucketTable:
                 self.repl[b] = rest
             else:
                 self.repl.pop(b, None)
-
     def waiting(self, node_id: int) -> Optional[Entry]:
         for e in self.repl.get(self.bucket_of(node_id), []):
             if e.node_id == node_id:
@@ -272,6 +287,7 @@ class BucketTable:
 
     def seed(self, machine: "PromotionMachine", entry: Entry) -> str:
         return self.install(machine, entry)
+
     def remove(self, machine: "PromotionMachine", node_id: int):
         b = self.bucket_of(node_id)
         members = self.members.get(b, [])
@@ -281,10 +297,10 @@ class BucketTable:
             self.members.pop(b, None)
         machine.entries.pop(node_id, None)
 
-
     @staticmethod
     def sweep_share(budget: int) -> int:
         return max(1, budget // 2) if budget > 0 else 0
+
     def next_checks(self, machine: "PromotionMachine", budget: int) -> List[int]:
         chosen: List[int] = []
         if self.check_policy == "pending-first":
@@ -327,13 +343,21 @@ class BucketTable:
         return chosen
 
     def on_check(self, machine: "PromotionMachine", node_id: int, answer,
-                 checked_endpoint: Optional[str] = None):
+                 checked_endpoint: Optional[str] = None,
+                 snapshot: Optional[Entry] = None):
         entry = machine.entries.get(node_id)
         if entry is None:
             return "absent"
-        if checked_endpoint is not None and entry.endpoint != checked_endpoint:
+        if snapshot is not None:
+            if entry.gen != snapshot.gen:
+                machine.stats.checks_superseded += 1
+                return "superseded"
+            expect_ep, expect_seq = snapshot.endpoint, snapshot.seq
+        elif checked_endpoint is not None and entry.endpoint != checked_endpoint:
             machine.stats.checks_superseded += 1
             return "superseded"
+        else:
+            expect_ep, expect_seq = entry.endpoint, entry.seq
         b = self.bucket_of(node_id)
         machine.stats.liveness_checks += 1
         entry.last_checked = self._stamp()
@@ -345,10 +369,12 @@ class BucketTable:
             if not PromotionMachine._commits(node_id, (alg, pk, None)):
                 announced = None
         if announced is not None and (announced.node_id != node_id
-                                      or announced.endpoint != entry.endpoint
-                                      or announced.seq < entry.seq):
+                                      or announced.endpoint != expect_ep
+                                      or announced.seq < expect_seq):
             announced = None
         answer = announced
+
+        entry.gen = self._next_gen()
         if answer is not None:
             entry.seq = max(entry.seq, announced.seq)
             entry.last_live, entry.fails = machine.clock, 0
@@ -372,6 +398,7 @@ class BucketTable:
                 continue
             nxt.last_live, nxt.fails = machine.clock, 0
             nxt.last_checked = self._stamp()
+            nxt.gen = self._next_gen()
             machine.entries[nxt.node_id] = nxt
             self.members.setdefault(b, []).append(nxt.node_id)
             machine.stats.replacements_installed += 1
@@ -414,7 +441,6 @@ REVISED = dict(cand_slots=None, quota_per_source=2, global_cands=256,
 SUBMITTED = dict(REVISED, cand_slots=4, displace="recent", dup_rule="endpoint",
                  neg_scope="statement", fresh_install=False, clear_rule="all",
                  stmt_once=False)
-
 
 class PromotionMachine:
     def __init__(self, budget: int, cand_slots: Optional[int] = None,
@@ -522,10 +548,8 @@ class PromotionMachine:
             self.entries[entry.node_id] = entry
         else:
             self.table.seed(self, entry)
-
     def total_cands(self) -> int:
         return self._n
-
     def cands_from(self, source: str) -> int:
         return self._per_source.get(source, 0)
 
@@ -604,6 +628,7 @@ class PromotionMachine:
         if q is not None and not q:
             self.queues.pop(x.source, None)
             self.active.remove(x.source)
+
     def clear_identifier(self, node_id: int, upto_seq: Optional[int] = None):
         for y in list(self.cands.get(node_id, [])):
             if upto_seq is None or y.seq <= upto_seq:
@@ -614,7 +639,6 @@ class PromotionMachine:
     def _commits(node_id: int, answer) -> bool:
         alg, pk = answer[0], answer[1]
         return pk == "pk:%d" % node_id and alg is not None
-
     def select_contacts(self, target: int, alpha: int = 3):
         ranked = sorted(self.entries.values(),
                         key=lambda e: e.node_id ^ target)
@@ -642,6 +666,7 @@ class PromotionMachine:
         if ok and self.table is not None:
             ok = self.table.check_bounds(self)
         return ok
+
     def begin_period(self):
         self.clock += 1
         self.spent = 0
@@ -675,6 +700,7 @@ class PromotionMachine:
         if current is not None and seq <= current.seq:
             self.stats.dropped_stale += 1
             return False
+
 
         slots = self.cands.get(node_id, [])
         if self._is_duplicate(slots, endpoint, seq, source):
@@ -777,7 +803,6 @@ class PromotionMachine:
         if reachable is None:
             def reachable(nid, ep):
                 return True
-
         def check(entry: Entry):
             responder = responders.get(entry.node_id)
             if responder is None or not reachable(entry.node_id, entry.endpoint):
@@ -786,7 +811,6 @@ class PromotionMachine:
                 entry.node_id, entry.endpoint,
                 controls_endpoint(entry.node_id, entry.endpoint))
         return check
-
     def _select(self, picker, busy=None) -> Optional[Candidate]:
         if self.spent >= self.budget:
             return None
@@ -815,6 +839,7 @@ class PromotionMachine:
 
     def _install_authenticated(self, cand: Candidate) -> str:
         return self._write_verified(cand.node_id, cand.endpoint, cand.seq)
+
 
     def make_picker(self):
         if self.schedule not in ("arrival", "fifo"):
@@ -855,7 +880,6 @@ class PromotionMachine:
             self.stats.max_rounds_in_period = max(
                 self.stats.max_rounds_in_period, self.rounds_this_period)
         return batch
-
     def finish_round(self, batch: List[Candidate], results):
         for cand, ok in zip(batch, results):
             held = any(c is cand for c in self.cands.get(cand.node_id, []))
@@ -886,6 +910,7 @@ class PromotionMachine:
                 self._promotion_rounds(pool, picker, exchange, concurrency)
         if self.spent >= self.budget:
             self.stats.dropped_budget += 1
+
     def _promotion_rounds(self, pool, picker, exchange, concurrency: int):
         limit = self.max_rounds(concurrency) if self.stmt_once else self.budget
         for _ in range(limit):
@@ -896,19 +921,18 @@ class PromotionMachine:
             results = list(pool.map(lambda c: bool(exchange(c)), batch))
             self.exchange_time_this_period += time.perf_counter() - t0
             self.finish_round(batch, results)
-
     def run_maintenance(self, check, budget: int, concurrency: int = 1):
         if self.table is None:
             return []
         chosen = [(i, self.entries[i]) for i in self.table.next_checks(self, budget)
                   if i in self.entries]
-        snaps = [(i, Entry(e.node_id, e.endpoint, e.seq)) for i, e in chosen]
+        snaps = [(i, BucketTable.snapshot(e)) for i, e in chosen]
         if concurrency > 1 and len(snaps) > 1:
             with ThreadPoolExecutor(max_workers=min(concurrency, len(snaps))) as pool:
                 answers = list(pool.map(lambda s: check(s[1]), snaps))
         else:
             answers = [check(s) for _, s in snaps]
-        return [(i, self.table.on_check(self, i, a, checked_endpoint=s.endpoint))
+        return [(i, self.table.on_check(self, i, a, snapshot=s))
                 for (i, s), a in zip(snaps, answers)]
 
     def run_period(self, exchange, check=None, concurrency: int = 1,
@@ -916,8 +940,7 @@ class PromotionMachine:
         picker = self.make_picker()
         chosen = []
         if self.table is not None and check is not None and maint_budget > 0:
-            chosen = [(i, Entry(self.entries[i].node_id, self.entries[i].endpoint,
-                                self.entries[i].seq))
+            chosen = [(i, BucketTable.snapshot(self.entries[i]))
                       for i in self.table.next_checks(self, maint_budget)
                       if i in self.entries]
         width = max(1, concurrency)
@@ -931,7 +954,7 @@ class PromotionMachine:
             self.exchange_time_this_period += time.perf_counter() - t0
             for (i, snap), a in zip(chosen, answers):
                 outcomes.append((i, self.table.on_check(
-                    self, i, a, checked_endpoint=snap.endpoint)))
+                    self, i, a, snapshot=snap)))
         if self.spent >= self.budget:
             self.stats.dropped_budget += 1
         return outcomes

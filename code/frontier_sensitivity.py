@@ -1,4 +1,5 @@
 import csv
+import sys
 import json
 import os
 
@@ -96,31 +97,58 @@ def plot(rows):
     import figstyle as fs
     import matplotlib.pyplot as plt
     fs.use()
-    fig, ax = plt.subplots(figsize=(fs.COLUMN, 2.35))
+    fig, (ax, az) = plt.subplots(2, 1, figsize=(fs.COLUMN, 4.1),
+                                 gridspec_kw=dict(height_ratios=(1.0, 1.0), hspace=0.42))
     styles = {"submitted": (fs.ACCENT, "o"), "native": (fs.WARN, "s")}
-    for name in ("submitted", "native"):
-        sel = [r for r in rows if r["calibration"] == name and r["h"] <= 12]
-        if not sel:
-            continue
-        col, mk = styles[name]
-        hs = [r["h"] for r in sel]
-        ax.semilogy(hs, [r["theta_L"] for r in sel], marker=mk, ms=3, lw=0.9,
-                    color=col, label=r"$\theta_L$, %s" % name)
-        ax.semilogy(hs, [r["theta_W"] for r in sel], marker=mk, ms=3, lw=0.9,
-                    ls="--", color=col, mfc="white", label=r"$\theta_W$, %s" % name)
-    for th, lab in ((10, r"$\theta=10$"), (3.5, r"$\theta=3.5$")):
-        ax.axhline(th, color=fs.MUTED, lw=0.6, ls=":")
-        ax.text(12.2, th, lab, va="center", fontsize=6.5, color="#555555")
-    ax.set_xlabel("Merkle height $h$ (updates $U=2^h$)")
-    ax.set_ylabel(r"critical threshold $\theta$")
+    for a, hmax in ((ax, 12), (az, 6)):
+        for name in ("submitted", "native"):
+            sel = [r for r in rows if r["calibration"] == name and r["h"] <= hmax]
+            if not sel:
+                continue
+            col, mk = styles[name]
+            hs = [r["h"] for r in sel]
+            a.semilogy(hs, [r["theta_L"] for r in sel], marker=mk, ms=3, lw=0.9,
+                       color=col, label=r"$\theta_L$, %s" % name)
+            a.semilogy(hs, [r["theta_W"] for r in sel], marker=mk, ms=3, lw=0.9,
+                       ls="--", color=col, mfc="white", label=r"$\theta_W$, %s" % name)
+        xr = hmax + 0.2
+        for th in (10, 3.5):
+            a.axhline(th, color=fs.MUTED, lw=0.6, ls=":")
+        if a is ax:
+            a.text(xr, 12.0, r"$\theta=3.5, 10$", va="bottom", fontsize=6.5, color="#555555")
+        else:
+            for th, lab in ((10, r"$\theta=10$"), (3.5, r"$\theta=3.5$")):
+                a.text(xr, th, lab, va="center", fontsize=6.5, color="#555555")
+        a.set_xlabel("Merkle height $h$ (updates $U=2^h$)")
+        a.set_ylabel(r"critical threshold $\theta$")
+        fs.despine(a)
+        fs.grid(a, axis="y")
     ax.set_xlim(-0.3, 13.8)
-    fs.despine(ax)
-    fs.grid(ax, axis="y")
+    az.set_xlim(-0.2, 7.4)
+    az.set_xticks(range(0, 7))
+    low = [min(r["theta_L"], r["theta_W"]) for r in rows if r["h"] <= 6]
+    high = [max(r["theta_L"], r["theta_W"]) for r in rows if r["h"] <= 6]
+    az.set_ylim(0.6 * min(low), 1.6 * max(high))
     ax.legend(loc="upper left", ncol=1, handlelength=2.2)
+    for a, tag in ((ax, "(a)"), (az, "(b)")):
+        a.text(-0.16, 1.02, tag, transform=a.transAxes, fontsize=8, va="bottom")
     os.makedirs(FIGURES, exist_ok=True)
     fig.savefig(os.path.join(FIGURES, "fig_frontier_sensitivity.pdf"))
     print("wrote figures/fig_frontier_sensitivity.pdf")
 
 
+def plot_from_csv():
+    with open(os.path.join(RESULTS, "frontier_sensitivity.csv")) as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        r["h"] = int(r["h"])
+        r["theta_L"] = float(r["theta_L"])
+        r["theta_W"] = float(r["theta_W"])
+    plot(rows)
+
+
 if __name__ == "__main__":
-    main()
+    if "--plot-only" in sys.argv:
+        plot_from_csv()
+    else:
+        main()

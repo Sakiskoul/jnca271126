@@ -305,17 +305,23 @@ async def within_deadline(coro, timeout: float, started: float):
         return False, time.perf_counter() - started, "timeout"
 
 
+def _count(meter, key, n):
+    if meter is not None:
+        meter[key] = meter.get(key, 0) + n
+
+
 async def promote_folded(initiator_id: bytes, node_id: bytes, endpoint: str,
                          seq: int, host: str, port: int, link=IDEAL,
-                         timeout: float = 2.0, phases: dict = None):
+                         timeout: float = 2.0, phases: dict = None,
+                         meter: dict = None):
     started = time.perf_counter()
     return await within_deadline(
         _promote_folded(initiator_id, node_id, endpoint, seq, host, port,
-                        link, phases, started), timeout, started)
+                        link, phases, started, meter), timeout, started)
 
 
 async def _promote_folded(initiator_id, node_id, endpoint, seq, host, port,
-                          link, phases, started):
+                          link, phases, started, meter=None):
     def mark(name, t0):
         if phases is not None:
             phases.setdefault(name, []).append(
@@ -332,10 +338,12 @@ async def _promote_folded(initiator_id, node_id, endpoint, seq, host, port,
         mark("connect", t_connect)
 
         t_leg = time.perf_counter()
-        if not await link.send(writer, frame(HELLO1, pack_fields(
-                initiator_id, challenge, hint, ek))):
+        hello = frame(HELLO1, pack_fields(initiator_id, challenge, hint, ek))
+        if not await link.send(writer, hello):
             return False, time.perf_counter() - started, "dropped-hello"
+        _count(meter, "sent", len(hello))
         kind, body = await read_frame(reader)
+        _count(meter, "recv", 5 + len(body))
         mark("hello_to_proof", t_leg)
         if kind == ABORT:
             return False, time.perf_counter() - started, "responder-refused"
@@ -390,28 +398,32 @@ async def serve_liveness_folded(responder, body, writer, link=IDEAL,
 
 async def check_liveness_folded(initiator_id: bytes, node_id: bytes,
                                 endpoint: str, host: str, port: int,
-                                link=IDEAL, timeout: float = 2.0):
+                                link=IDEAL, timeout: float = 2.0,
+                                meter: dict = None):
     started = time.perf_counter()
     out = await within_deadline(
         _check_liveness_folded(initiator_id, node_id, endpoint, host, port,
-                               link, started), timeout, started)
+                               link, started, meter), timeout, started)
     if out[0] is False:
         return None, out[1], out[2]
     return out
 
 
 async def _check_liveness_folded(initiator_id, node_id, endpoint, host, port,
-                                 link, started):
+                                 link, started, meter=None):
     challenge = os.urandom(CHALLENGE_BYTES)
     writer = None
     kem = oqs.KeyEncapsulation(KEM)
     try:
         ek = kem.generate_keypair()
         reader, writer = await asyncio.open_connection(host, port)
-        if not await link.send(writer, frame(LIVE1, pack_fields(
-                initiator_id, challenge, node_id, endpoint.encode(), ek))):
+        request = frame(LIVE1, pack_fields(initiator_id, challenge, node_id,
+                                           endpoint.encode(), ek))
+        if not await link.send(writer, request):
             return False, time.perf_counter() - started, "dropped-check"
+        _count(meter, "sent", len(request))
         kind, body = await read_frame(reader)
+        _count(meter, "recv", 5 + len(body))
         if kind == ABORT:
             return False, time.perf_counter() - started, "responder-refused"
         if kind != LIVEP1:
@@ -467,7 +479,6 @@ async def serve_folded(responder, reader, writer, link=IDEAL, budget=UNLIMITED):
                 pass
     return await serve_promotion_folded(responder, _Replay(kind, body, reader),
                                         writer, link, budget)
-
 
 class _Replay:
     def __init__(self, kind, body, reader):
