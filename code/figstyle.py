@@ -5,7 +5,9 @@ import matplotlib.pyplot as plt
 
 TEXTWIDTH = 6.84
 HALF = 3.3
+PDF_METADATA = {"Creator": None, "Producer": None, "CreationDate": None}
 COLUMN = 3.3
+
 PAIR_HEIGHT = 2.05
 SINGLE_HEIGHT = 2.35
 

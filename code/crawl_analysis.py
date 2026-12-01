@@ -173,7 +173,7 @@ def plot(recs, budgets, hints):
     ax.legend(loc="upper right", bbox_to_anchor=(1.0, 0.86))
     fig.tight_layout(pad=0.3)
     os.makedirs(FIGURES, exist_ok=True)
-    fig.savefig(os.path.join(FIGURES, "fig_crawl_sizes.pdf"))
+    fig.savefig(os.path.join(FIGURES, "fig_crawl_sizes.pdf"), metadata=fs.PDF_METADATA)
     print("wrote figures/fig_crawl_sizes.pdf")
 
 

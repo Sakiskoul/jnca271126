@@ -133,7 +133,8 @@ def plot(rows):
     for a, tag in ((ax, "(a)"), (az, "(b)")):
         a.text(-0.16, 1.02, tag, transform=a.transAxes, fontsize=8, va="bottom")
     os.makedirs(FIGURES, exist_ok=True)
-    fig.savefig(os.path.join(FIGURES, "fig_frontier_sensitivity.pdf"))
+    fig.savefig(os.path.join(FIGURES, "fig_frontier_sensitivity.pdf"),
+                metadata=fs.PDF_METADATA)
     print("wrote figures/fig_frontier_sensitivity.pdf")
 
 
