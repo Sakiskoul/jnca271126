@@ -3,11 +3,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
-TEXTWIDTH = 6.2
-HALF = 3.05
-
-
+TEXTWIDTH = 6.84
+HALF = 3.3
 COLUMN = 3.3
+PAIR_HEIGHT = 2.05
+SINGLE_HEIGHT = 2.35
+
+
 INK = "#1a1a1a"
 ACCENT = "#1f5c99"
 WARN = "#b3402a"
@@ -23,12 +25,12 @@ def use():
         "font.family": "serif",
         "font.serif": ["DejaVu Serif", "Times New Roman", "Nimbus Roman"],
         "mathtext.fontset": "dejavuserif",
-        "font.size": 8.5,
-        "axes.labelsize": 8.5,
-        "axes.titlesize": 9,
-        "legend.fontsize": 7.5,
-        "xtick.labelsize": 7.5,
-        "ytick.labelsize": 7.5,
+        "font.size": 8,
+        "axes.labelsize": 8,
+        "axes.titlesize": 8,
+        "legend.fontsize": 6.5,
+        "xtick.labelsize": 7,
+        "ytick.labelsize": 7,
         "axes.linewidth": 0.6,
         "axes.edgecolor": "#444444",
         "axes.grid": False,

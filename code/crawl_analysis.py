@@ -156,7 +156,7 @@ def plot(recs, budgets, hints):
     import figstyle as fs
     import matplotlib.pyplot as plt
     fs.use()
-    fig, ax = plt.subplots(figsize=(fs.COLUMN, 2.3))
+    fig, ax = plt.subplots(figsize=(fs.COLUMN, fs.SINGLE_HEIGHT))
     bins = range(60, 320, 5)
     for layer, col in (("execution", fs.ACCENT), ("consensus", fs.WARN), ("other", fs.MUTED)):
         xs = [r["size"] for r in recs if r["layer"] == layer]
@@ -170,11 +170,23 @@ def plot(recs, budgets, hints):
     ax.set_xlabel("encoded record size (bytes)")
     ax.set_ylabel("records")
     fs.despine(ax)
-    ax.legend(loc="upper left", fontsize=6.3)
+    ax.legend(loc="upper right", bbox_to_anchor=(1.0, 0.86))
+    fig.tight_layout(pad=0.3)
     os.makedirs(FIGURES, exist_ok=True)
     fig.savefig(os.path.join(FIGURES, "fig_crawl_sizes.pdf"))
     print("wrote figures/fig_crawl_sizes.pdf")
 
 
+def plot_from_csv():
+    with open(os.path.join(RESULTS, "crawl_sizes.csv")) as f:
+        rows = list(csv.DictReader(f))
+    recs = [dict(size=int(r["record_bytes"]), layer=r["layer"]) for r in rows]
+    hints = [int(r["hermes_hint_bytes"]) for r in rows]
+    plot(recs, None, hints)
+
+
 if __name__ == "__main__":
-    main()
+    if "--plot-only" in sys.argv:
+        plot_from_csv()
+    else:
+        main()

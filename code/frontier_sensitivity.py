@@ -97,7 +97,7 @@ def plot(rows):
     import figstyle as fs
     import matplotlib.pyplot as plt
     fs.use()
-    fig, (ax, az) = plt.subplots(2, 1, figsize=(fs.COLUMN, 4.1),
+    fig, (ax, az) = plt.subplots(2, 1, figsize=(fs.COLUMN, 3.55),
                                  gridspec_kw=dict(height_ratios=(1.0, 1.0), hspace=0.42))
     styles = {"submitted": (fs.ACCENT, "o"), "native": (fs.WARN, "s")}
     for a, hmax in ((ax, 12), (az, 6)):
