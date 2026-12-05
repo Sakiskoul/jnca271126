@@ -1,4 +1,4 @@
-from hermes_state import (REVISED, SUBMITTED, Announcement, Entry,
+from hermes_state import (REVISED, SHARED_SLOTS, Announcement, Entry,
                           PromotionMachine, Responder)
 
 ID, OLD, NEW = 0, "stored", "honest-new"
@@ -24,10 +24,10 @@ def run(cfg, classes, periods=20, fresh=False):
     return None
 
 
-def test_submitted_loses_the_honest_update():
+def test_shared_slots_lose_the_honest_update():
     for classes in (4, 16):
         for fresh in (False, True):
-            assert run(SUBMITTED, classes, fresh=fresh) is None
+            assert run(SHARED_SLOTS, classes, fresh=fresh) is None
 
 
 def test_revised_promotes_in_the_first_period():
@@ -45,7 +45,7 @@ def test_revised_bounds_per_class_state():
     assert m.check_invariant()
 
 
-CASES = [test_submitted_loses_the_honest_update,
+CASES = [test_shared_slots_lose_the_honest_update,
          test_revised_promotes_in_the_first_period,
          test_revised_bounds_per_class_state]
 

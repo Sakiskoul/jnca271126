@@ -7,8 +7,8 @@ import statistics as st
 import time
 import zlib
 
-from hermes_state import (REVISED, SUBMITTED, Announcement, BucketTable, Entry,
-                          PromotionMachine, Responder)
+from hermes_state import (REVISED, SHARED_SLOTS, Announcement, BucketTable,
+                          Entry, PromotionMachine, Responder)
 
 RESULTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "results")
 TABLE = 64
@@ -19,7 +19,7 @@ EP_NEW = "honest-new-ep"
 HORIZON = 40
 
 DEFAULTS = dict(REVISED, budget=16)
-SUBMITTED_CFG = dict(SUBMITTED, budget=16)
+SHARED_CFG = dict(SHARED_SLOTS, budget=16)
 
 BIG = 10 ** 9
 
@@ -29,7 +29,7 @@ BASELINE = dict(DEFAULTS, cand_slots=None, quota_per_source=BIG, reserve_frac=0.
 
 MACHINES = {
     "HERMES-PQ revised": DEFAULTS,
-    "HERMES-PQ submitted": SUBMITTED_CFG,
+    "shared slots": SHARED_CFG,
     "minimal baseline": BASELINE,
 }
 
@@ -201,8 +201,8 @@ def write(rows, name):
 
 
 DUP_VARIANTS = {
-    "submitted": SUBMITTED_CFG,
-    "pair-cache": dict(SUBMITTED_CFG, neg_scope="pair"),
+    "statement-cache": SHARED_CFG,
+    "pair-cache": dict(SHARED_CFG, neg_scope="pair"),
     "revised": DEFAULTS,
 }
 

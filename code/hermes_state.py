@@ -438,9 +438,9 @@ REVISED = dict(cand_slots=None, quota_per_source=2, global_cands=256,
                fresh_install=True, clear_rule="stale", stmt_once=True)
 
 
-SUBMITTED = dict(REVISED, cand_slots=4, displace="recent", dup_rule="endpoint",
-                 neg_scope="statement", fresh_install=False, clear_rule="all",
-                 stmt_once=False)
+SHARED_SLOTS = dict(REVISED, cand_slots=4, displace="recent",
+                    dup_rule="endpoint", neg_scope="statement",
+                    fresh_install=False, clear_rule="all", stmt_once=False)
 
 class PromotionMachine:
     def __init__(self, budget: int, cand_slots: Optional[int] = None,
@@ -548,8 +548,10 @@ class PromotionMachine:
             self.entries[entry.node_id] = entry
         else:
             self.table.seed(self, entry)
+
     def total_cands(self) -> int:
         return self._n
+
     def cands_from(self, source: str) -> int:
         return self._per_source.get(source, 0)
 

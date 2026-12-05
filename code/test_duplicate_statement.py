@@ -1,9 +1,9 @@
-from hermes_state import (REVISED, SUBMITTED, Announcement, Entry, MAX_SEQ,
+from hermes_state import (REVISED, SHARED_SLOTS, Announcement, Entry, MAX_SEQ,
                           PromotionMachine, Responder)
 
 VARIANTS = {
-    "submitted": SUBMITTED,
-    "pair-cache": dict(SUBMITTED, neg_scope="pair"),
+    "statement-cache": SHARED_SLOTS,
+    "pair-cache": dict(SHARED_SLOTS, neg_scope="pair"),
     "revised": REVISED,
 }
 

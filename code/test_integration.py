@@ -396,10 +396,10 @@ def same_endpoint_sequence_shadowing():
         e = w.machine.entries[peer.key]
         return first, honest, (e.endpoint, e.seq) == (real, peer.responder.seq)
     revised = with_world(body)
-    submitted = with_world(body, dup_rule="endpoint", neg_scope="statement")
-    ok = revised == (True, True, True) and submitted == (True, False, False)
-    return ok, "revised (forged, honest, installed) %s, submitted %s" % (
-        revised, submitted)
+    endpoint_only = with_world(body, dup_rule="endpoint", neg_scope="statement")
+    ok = revised == (True, True, True) and endpoint_only == (True, False, False)
+    return ok, "revised (forged, honest, installed) %s, endpoint-only %s" % (
+        revised, endpoint_only)
 
 
 @case("a pre-poisoned next sequence at an unchanged endpoint is still installed")
@@ -414,10 +414,10 @@ def pre_poisoned_sequence():
         w.period()
         return admitted, w.machine.entries[peer.key].seq == s + 1
     revised = with_world(body)
-    submitted = with_world(body, dup_rule="endpoint", neg_scope="statement")
-    ok = revised == (True, True) and submitted == (False, False)
-    return ok, "revised (admitted, installed) %s, submitted %s" % (
-        revised, submitted)
+    endpoint_only = with_world(body, dup_rule="endpoint", neg_scope="statement")
+    ok = revised == (True, True) and endpoint_only == (False, False)
+    return ok, "revised (admitted, installed) %s, endpoint-only %s" % (
+        revised, endpoint_only)
 
 
 def main():
