@@ -27,9 +27,13 @@ var discard = log.NewLogger(log.DiscardHandler())
 
 type countingConn struct {
 	*net.UDPConn
-	mu    sync.Mutex
-	from  map[netip.AddrPort]int
-	first map[netip.AddrPort]time.Time
+	mu      sync.Mutex
+	from    map[netip.AddrPort]int
+	first   map[netip.AddrPort]time.Time
+	rxBytes int64
+	rxPkts  int64
+	txBytes int64
+	txPkts  int64
 }
 
 func (c *countingConn) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
@@ -40,9 +44,26 @@ func (c *countingConn) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error
 			c.first[a] = time.Now()
 		}
 		c.from[a]++
+		c.rxBytes += int64(n)
+		c.rxPkts++
 		c.mu.Unlock()
 	}
 	return n, a, err
+}
+
+func (c *countingConn) WriteToUDPAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	n, err := c.UDPConn.WriteToUDPAddrPort(b, addr)
+	c.mu.Lock()
+	c.txBytes += int64(n)
+	c.txPkts++
+	c.mu.Unlock()
+	return n, err
+}
+
+func (c *countingConn) traffic() (rxB, rxP, txB, txP int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rxBytes, c.rxPkts, c.txBytes, c.txPkts
 }
 
 func (c *countingConn) firstAt(a netip.AddrPort) (time.Time, bool) {
@@ -101,7 +122,12 @@ func mintAt(rng *rand.Rand, ref enode.ID, d int) *ecdsa.PrivateKey {
 
 func startNode(key *ecdsa.PrivateKey, db *enode.DB, boot []*enode.Node, role string,
 	cfg discover.Config) (*node, error) {
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	return startNodeAt(key, db, boot, role, cfg, net.IPv4(127, 0, 0, 1), 0)
+}
+
+func startNodeAt(key *ecdsa.PrivateKey, db *enode.DB, boot []*enode.Node, role string,
+	cfg discover.Config, ip net.IP, port int) (*node, error) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: port})
 	if err != nil {
 		return nil, err
 	}
@@ -111,9 +137,9 @@ func startNode(key *ecdsa.PrivateKey, db *enode.DB, boot []*enode.Node, role str
 		db, _ = enode.OpenDB("")
 	}
 	ln := enode.NewLocalNode(db, key)
-	ln.SetStaticIP(net.IPv4(127, 0, 0, 1))
-	port := conn.LocalAddr().(*net.UDPAddr).Port
-	ln.SetFallbackUDP(port)
+	ln.SetStaticIP(ip)
+	lport := conn.LocalAddr().(*net.UDPAddr).Port
+	ln.SetFallbackUDP(lport)
 	cfg.PrivateKey = key
 	cfg.Bootnodes = boot
 	if cfg.Log == nil {
@@ -124,7 +150,12 @@ func startNode(key *ecdsa.PrivateKey, db *enode.DB, boot []*enode.Node, role str
 		conn.Close()
 		return nil, err
 	}
-	ap := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(port))
+	addr4, ok := netip.AddrFromSlice(ip.To4())
+	if !ok {
+		udp.Close()
+		return nil, fmt.Errorf("not an IPv4 address: %v", ip)
+	}
+	ap := netip.AddrPortFrom(addr4, uint16(lport))
 	return &node{key: key, db: db, ln: ln, udp: udp, conn: cc, addr: ap, role: role}, nil
 }
 

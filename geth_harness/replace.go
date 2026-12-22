@@ -67,15 +67,30 @@ func runReplace(o replaceOpts) error {
 		return err
 	}
 	defer ev.close()
-	for _, seed := range o.seeds {
-		if err := replaceOnce(o, seed, out, ev); err != nil {
+
+	var series *csvOut
+	if o.mode == "churn" {
+		series, err = newCSV(o.events+".series.csv", []string{"seed", "t_s", "table",
+			"adversarial", "honest", "joined", "recovered"})
+		if err != nil {
 			return err
+		}
+		defer series.close()
+	}
+	for _, seed := range o.seeds {
+		if err := replaceOnce(o, seed, out, ev, series); err != nil {
+			return err
+		}
+		if series != nil {
+			if err := series.w.Error(); err != nil {
+				return fmt.Errorf("writing series for seed %d: %w", seed, err)
+			}
 		}
 	}
 	return nil
 }
 
-func replaceOnce(o replaceOpts, seed int64, out, ev *csvOut) error {
+func replaceOnce(o replaceOpts, seed int64, out, ev, series *csvOut) error {
 	rng := rand.New(rand.NewSource(seed))
 	cfg := discover.Config{}
 	nw, err := buildNetwork(rng, o.honest, o.boot, o.lookups, cfg)
@@ -205,14 +220,7 @@ func replaceOnce(o replaceOpts, seed int64, out, ev *csvOut) error {
 		return fmt.Errorf("unknown mode %q", o.mode)
 	}
 
-	var series *csvOut
 	if o.mode == "churn" {
-		series, err = newCSV(o.events+".series.csv", []string{"seed", "t_s", "table",
-			"adversarial", "honest", "joined", "recovered"})
-		if err != nil {
-			return err
-		}
-		defer series.close()
 		mu := &advMu
 		pendingSince := map[enode.ID]time.Time{}
 		joined := 0

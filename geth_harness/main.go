@@ -30,7 +30,7 @@ func parseSeeds(s string) []int64 {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: hermesharness replace|bootstrap|conn [flags]")
+	fmt.Fprintln(os.Stderr, "usage: hermesharness replace|bootstrap|conn|mainnet|mintkeys [flags]")
 	os.Exit(2)
 }
 
@@ -62,6 +62,22 @@ func main() {
 	joinLookups := fs.Int("join-lookups", 10, "bootstrap: lookups driven after the startup refresh")
 	down := fs.Float64("down", 0, "bootstrap: fraction of honest boot nodes that are offline")
 	scenario := fs.String("scenario", "baseline", "conn: baseline, dns, static, restart")
+	role := fs.String("role", "victim", "mainnet: victim, honest or adversary")
+	ipFlag := fs.String("ip", "", "mainnet: this host's public IPv4 address")
+	port := fs.Int("port", 30304, "mainnet: base UDP port")
+	bootFile := fs.String("bootnodes-file", "", "mainnet: file of ENRs, one per line (default: mainnet V5 bootnodes)")
+	victimENR := fs.String("victim-enr", "", "mainnet: the victim's ENR (honest and adversary)")
+	keysFile := fs.String("keys", "", "mainnet: file of hex private keys, one per line")
+	count := fs.Int("count", 0, "mainnet honest: use only the first N keys (0 = all)")
+	sample := fs.Duration("sample", 15*time.Second, "mainnet victim: table snapshot period")
+	reconEvery := fs.Duration("recon-every", 20*time.Second, "mainnet adversary: reconnaissance period")
+	pingEvery := fs.Duration("ping-every", 10*time.Second, "mainnet honest: period of contact with the victim")
+	pingWindow := fs.Duration("ping-window", 0, "mainnet honest: stop announcing after this long (0 = always)")
+	replace := fs.Bool("replace", false, "mainnet adversary: offer higher-sequence records for controlled identities")
+	replaceAt := fs.Duration("replace-at", 0, "mainnet adversary: delay before replacement begins")
+	enrOut := fs.String("enr-out", "", "mainnet victim: file to write the victim's ENR to")
+	dists := fs.String("dists", "", "mintkeys: bucket distances to the victim, e.g. 245-252")
+	per := fs.Int("per", 2, "mintkeys: keys minted per distance")
 	fs.Parse(args)
 	var err error
 	switch cmd {
@@ -78,6 +94,22 @@ func main() {
 	case "conn":
 		err = runConn(connOpts{honest: *honest, boot: *boot, seeds: parseSeeds(*seeds),
 			scenario: *scenario, observe: *observe, out: *out, events: *events, tmp: *tmp})
+	case "mainnet":
+		var boots []string
+		if *bootFile != "" {
+			var b []byte
+			b, err = os.ReadFile(*bootFile)
+			if err != nil {
+				break
+			}
+			boots = strings.Split(string(b), "\n")
+		}
+		err = runMainnet(mainnetOpts{role: *role, ip: *ipFlag, port: *port, bootnodes: boots,
+			victimENR: *victimENR, keys: *keysFile, count: *count, observe: *observe,
+			sample: *sample, reconEvery: *reconEvery, pingEvery: *pingEvery, pingWindow: *pingWindow,
+			replace: *replace, replaceAt: *replaceAt, out: *out, enrOut: *enrOut, label: *events})
+	case "mintkeys":
+		err = mintKeysFile(*victimENR, *dists, *per, *out)
 	default:
 		usage()
 	}
