@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,6 +126,29 @@ func runMainnet(o mainnetOpts) error {
 	}
 }
 
+func procResources() (cpuSeconds float64, rssBytes int64) {
+	const clkTck = 100.0
+	if b, err := os.ReadFile("/proc/self/stat"); err == nil {
+		s := string(b)
+		if i := strings.LastIndexByte(s, ')'); i >= 0 {
+			f := strings.Fields(s[i+1:])
+			if len(f) > 12 {
+				ut, _ := strconv.ParseFloat(f[11], 64)
+				st, _ := strconv.ParseFloat(f[12], 64)
+				cpuSeconds = (ut + st) / clkTck
+			}
+		}
+	}
+	if b, err := os.ReadFile("/proc/self/statm"); err == nil {
+		f := strings.Fields(string(b))
+		if len(f) > 1 {
+			pages, _ := strconv.ParseInt(f[1], 10, 64)
+			rssBytes = pages * int64(os.Getpagesize())
+		}
+	}
+	return cpuSeconds, rssBytes
+}
+
 func mainnetVictim(o mainnetOpts, ip net.IP) error {
 	boot, err := parseBootnodes(o.bootnodes)
 	if err != nil {
@@ -147,7 +171,7 @@ func mainnetVictim(o mainnetOpts, ip net.IP) error {
 		return err
 	}
 	defer members.close()
-	summary, err := newCSV(o.out+".summary.csv", []string{"t_s", "table_size", "live", "rx_bytes", "tx_bytes"})
+	summary, err := newCSV(o.out+".summary.csv", []string{"t_s", "table_size", "live", "rx_bytes", "tx_bytes", "cpu_s", "rss_bytes"})
 	if err != nil {
 		return err
 	}
@@ -170,7 +194,8 @@ func mainnetVictim(o mainnetOpts, ip net.IP) error {
 			}
 		}
 		rxB, _, txB, _ := v.conn.traffic()
-		summary.row(t, total, live, rxB, txB)
+		cpu, rss := procResources()
+		summary.row(t, total, live, rxB, txB, cpu, rss)
 	}
 	return nil
 }

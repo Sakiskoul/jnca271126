@@ -203,10 +203,14 @@ func (nw *network) close() {
 }
 
 func buildNetwork(rng *rand.Rand, nHonest, nBoot, lookups int, cfg discover.Config) (*network, error) {
+	return buildNetworkAt(rng, nHonest, nBoot, lookups, cfg, net.IPv4(127, 0, 0, 1))
+}
+
+func buildNetworkAt(rng *rand.Rand, nHonest, nBoot, lookups int, cfg discover.Config, ip net.IP) (*network, error) {
 	nw := &network{byID: map[enode.ID]*node{}}
 	var bootRecs []*enode.Node
 	for i := 0; i < nBoot; i++ {
-		n, err := startNode(keyFrom(rng), nil, append([]*enode.Node(nil), bootRecs...), "boot", cfg)
+		n, err := startNodeAt(keyFrom(rng), nil, append([]*enode.Node(nil), bootRecs...), "boot", cfg, ip, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -223,7 +227,7 @@ func buildNetwork(rng *rand.Rand, nHonest, nBoot, lookups int, cfg discover.Conf
 		}
 	}
 	for i := nBoot; i < nHonest; i++ {
-		n, err := startNode(keyFrom(rng), nil, bootRecs, "honest", cfg)
+		n, err := startNodeAt(keyFrom(rng), nil, bootRecs, "honest", cfg, ip, 0)
 		if err != nil {
 			return nil, err
 		}

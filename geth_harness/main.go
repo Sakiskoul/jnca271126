@@ -30,7 +30,7 @@ func parseSeeds(s string) []int64 {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: hermesharness replace|bootstrap|conn|mainnet|mintkeys [flags]")
+	fmt.Fprintln(os.Stderr, "usage: hermesharness replace|bootstrap|conn|mainnet|netcond|mintkeys [flags]")
 	os.Exit(2)
 }
 
@@ -78,6 +78,7 @@ func main() {
 	enrOut := fs.String("enr-out", "", "mainnet victim: file to write the victim's ENR to")
 	dists := fs.String("dists", "", "mintkeys: bucket distances to the victim, e.g. 245-252")
 	per := fs.Int("per", 2, "mintkeys: keys minted per distance")
+	serve := fs.Bool("serve", false, "netcond: run only the honest network and publish boot records to -enr-out")
 	fs.Parse(args)
 	var err error
 	switch cmd {
@@ -108,6 +109,14 @@ func main() {
 			victimENR: *victimENR, keys: *keysFile, count: *count, observe: *observe,
 			sample: *sample, reconEvery: *reconEvery, pingEvery: *pingEvery, pingWindow: *pingWindow,
 			replace: *replace, replaceAt: *replaceAt, out: *out, enrOut: *enrOut, label: *events})
+	case "netcond":
+		sd := int64(1)
+		if s := parseSeeds(*seeds); len(s) > 0 {
+			sd = s[0]
+		}
+		err = runNetcond(netcondOpts{honest: *honest, boot: *boot, lookups: *lookups,
+			observe: *observe, sample: *sample, seed: sd, out: *out, label: *events,
+			ip: *ipFlag, serve: *serve, bootOut: *enrOut, bootFile: *bootFile})
 	case "mintkeys":
 		err = mintKeysFile(*victimENR, *dists, *per, *out)
 	default:
